@@ -22,6 +22,8 @@ class PlayerScreen(private val act: MainActivity) {
     private val playBtn = ImageView(act)
     private val shuffleBtn = ImageView(act)
     private val repeatBtn = ImageView(act)
+    private val likeBtn = ImageView(act)
+    private val speedLabel = TextView(act)
     private var dragging = false
     private var lastArt: String? = null
     private val handler = Handler(Looper.getMainLooper())
@@ -36,7 +38,7 @@ class PlayerScreen(private val act: MainActivity) {
     init {
         view.orientation = LinearLayout.VERTICAL
         view.setBackgroundColor(Theme.BG)
-        view.setPadding(act.dp(20), act.dp(10), act.dp(20), act.dp(18))
+        view.setPadding(act.dp(20), act.dp(10), act.dp(20), act.dp(12))
 
         val top = LinearLayout(act)
         top.orientation = LinearLayout.HORIZONTAL
@@ -75,6 +77,11 @@ class PlayerScreen(private val act: MainActivity) {
         artist.textSize = 14f
         artist.gravity = Gravity.CENTER
         artist.maxLines = 1
+        artist.isClickable = true
+        artist.setOnClickListener {
+            val t = act.currentTrack() ?: return@setOnClickListener
+            if (t.userId > 0) act.openUser(t.userId, t.artist)
+        }
         val ap = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         ap.topMargin = act.dp(4)
@@ -147,6 +154,46 @@ class PlayerScreen(private val act: MainActivity) {
         controls.addView(repeatBtn, LinearLayout.LayoutParams(act.dp(34), act.dp(34)))
         view.addView(controls, cp)
 
+        val extra = LinearLayout(act)
+        extra.orientation = LinearLayout.HORIZONTAL
+        extra.gravity = Gravity.CENTER
+        val ep = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        ep.topMargin = act.dp(12)
+        likeBtn.setImageResource(R.drawable.ic_heart)
+        likeBtn.setColorFilter(Theme.DIM)
+        likeBtn.setOnClickListener { act.toggleLikeCurrent() }
+        extra.addView(likeBtn, LinearLayout.LayoutParams(act.dp(34), act.dp(34)))
+
+        val lyrics = icon(act, R.drawable.ic_lyrics, Theme.DIM, 24)
+        lyrics.setOnClickListener { act.push(LyricsScreen(act).view) }
+        val lp = LinearLayout.LayoutParams(act.dp(34), act.dp(34))
+        lp.leftMargin = act.dp(26)
+        extra.addView(lyrics, lp)
+
+        val speedBox = LinearLayout(act)
+        speedBox.orientation = LinearLayout.VERTICAL
+        speedBox.gravity = Gravity.CENTER
+        speedLabel.text = "1.0×"
+        speedLabel.setTextColor(Theme.DIM)
+        speedLabel.textSize = 11f
+        speedLabel.gravity = Gravity.CENTER
+        val speedIcon = icon(act, R.drawable.ic_speed, Theme.DIM, 22)
+        speedBox.addView(speedIcon)
+        speedBox.addView(speedLabel)
+        speedBox.isClickable = true
+        speedBox.setOnClickListener { act.speedDialog() }
+        val sp = LinearLayout.LayoutParams(act.dp(40), LinearLayout.LayoutParams.WRAP_CONTENT)
+        sp.leftMargin = act.dp(26)
+        extra.addView(speedBox, sp)
+
+        val timer = icon(act, R.drawable.ic_timer, Theme.DIM, 24)
+        timer.setOnClickListener { act.sleepDialog() }
+        val tlp = LinearLayout.LayoutParams(act.dp(34), act.dp(34))
+        tlp.leftMargin = act.dp(26)
+        extra.addView(timer, tlp)
+        view.addView(extra, ep)
+
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                 if (fromUser) posText.text = fmtTime(p.toLong())
@@ -179,8 +226,7 @@ class PlayerScreen(private val act: MainActivity) {
 
     private fun update() {
         val c = act.controller
-        val idx = c?.currentMediaItemIndex ?: -1
-        val t = PlayerHub.queue.getOrNull(idx)
+        val t = act.currentTrack()
         val md = c?.currentMediaItem?.mediaMetadata
         title.text = md?.title ?: "مفيش حاجة بتشتغل"
         artist.text = md?.artist ?: ""
@@ -201,6 +247,12 @@ class PlayerScreen(private val act: MainActivity) {
         shuffleBtn.setColorFilter(if (c?.shuffleModeEnabled == true) Theme.ACCENT else Theme.DIM)
         val rm = c?.repeatMode ?: Player.REPEAT_MODE_OFF
         repeatBtn.setColorFilter(if (rm != Player.REPEAT_MODE_OFF) Theme.ACCENT else Theme.DIM)
+        val liked = t != null && Auth.isSignedIn() && Likes.contains(t.id)
+        likeBtn.setImageResource(if (liked) R.drawable.ic_heart_on else R.drawable.ic_heart)
+        likeBtn.setColorFilter(if (liked) Theme.ACCENT else Theme.DIM)
+        val speed = c?.playbackParameters?.speed ?: 1f
+        speedLabel.text = if (speed == 1f) "1.0×" else String.format("%.1f×", speed)
+        speedLabel.setTextColor(if (speed != 1f) Theme.ACCENT else Theme.DIM)
     }
 }
 
@@ -210,15 +262,7 @@ class QueueScreen(private val act: MainActivity) {
     init {
         view.orientation = LinearLayout.VERTICAL
         view.setBackgroundColor(Theme.BG)
-        val top = LinearLayout(act)
-        top.orientation = LinearLayout.HORIZONTAL
-        top.gravity = Gravity.CENTER_VERTICAL
-        top.setPadding(act.dp(8), act.dp(10), act.dp(8), act.dp(4))
-        val back = icon(act, R.drawable.ic_back, Theme.TEXT, 22)
-        back.setOnClickListener { act.back() }
-        top.addView(back, LinearLayout.LayoutParams(act.dp(40), act.dp(40)))
-        view.addView(top)
-        view.addView(headerRow(act, "قائمة التشغيل"))
+        view.addView(topBar(act, "قائمة التشغيل") { act.back() })
 
         val body = ListBody(act)
         view.addView(body.view, LinearLayout.LayoutParams(
@@ -229,7 +273,8 @@ class QueueScreen(private val act: MainActivity) {
             Row(
                 t.title, t.artist, t.artwork,
                 if (i == cur) "شغال" else fmtTime(t.durationMs),
-                highlight = i == cur
+                highlight = i == cur,
+                onLongClick = { act.queueMenu(i) }
             ) {
                 act.controller?.seekToDefaultPosition(i)
                 act.controller?.play()
@@ -237,5 +282,94 @@ class QueueScreen(private val act: MainActivity) {
             }
         }
         body.show(rows, "القائمة فاضية")
+    }
+}
+
+class LyricsScreen(private val act: MainActivity) {
+    val view = LinearLayout(act)
+    private val box = LinearLayout(act)
+    private val scroller = android.widget.ScrollView(act)
+    private val lines = ArrayList<TextView>()
+    private var timed: List<Pair<Long, String>> = emptyList()
+    private val handler = Handler(Looper.getMainLooper())
+    private val tick = object : Runnable {
+        override fun run() {
+            highlight()
+            handler.postDelayed(this, 600)
+        }
+    }
+
+    init {
+        view.orientation = LinearLayout.VERTICAL
+        view.setBackgroundColor(Theme.BG)
+        val track = act.currentTrack()
+        view.addView(topBar(act, "الكلمات") { act.back() })
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(act.dp(20), act.dp(6), act.dp(20), act.dp(40))
+        scroller.addView(box)
+        view.addView(scroller, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        val info = label(act, "بدور على الكلمات...", 14f, Theme.DIM)
+        box.addView(info)
+        if (track == null) {
+            info.text = "مفيش مقطع شغال"
+        } else {
+        Thread {
+            val res = try {
+                Lyrics.fetch(track.artist, track.title, track.durationMs / 1000)
+            } catch (e: Exception) {
+                null
+            }
+            act.runOnUiThread {
+                box.removeAllViews()
+                if (res == null) {
+                    box.addView(label(act, "مفيش كلمات متاحة للمقطع ده", 14f, Theme.DIM))
+                    return@runOnUiThread
+                }
+                timed = res.first
+                if (timed.isNotEmpty()) {
+                    for ((_, text) in timed) {
+                        val tv = TextView(act)
+                        tv.text = text
+                        tv.setTextColor(Theme.DIM)
+                        tv.textSize = 17f
+                        tv.setPadding(0, act.dp(7), 0, act.dp(7))
+                        box.addView(tv)
+                        lines.add(tv)
+                    }
+                    handler.post(tick)
+                } else {
+                    val tv = TextView(act)
+                    tv.text = res.second
+                    tv.setTextColor(Theme.TEXT)
+                    tv.textSize = 15f
+                    tv.setLineSpacing(act.dp(6).toFloat(), 1f)
+                    box.addView(tv)
+                }
+            }
+        }.start()
+        }
+
+        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) {
+                handler.removeCallbacks(tick)
+            }
+        })
+    }
+
+    private fun highlight() {
+        if (timed.isEmpty() || lines.isEmpty()) return
+        val pos = act.controller?.currentPosition ?: return
+        var index = 0
+        for (i in timed.indices) {
+            if (timed[i].first <= pos) index = i else break
+        }
+        for (i in lines.indices) {
+            lines[i].setTextColor(if (i == index) Theme.ACCENT else Theme.DIM)
+        }
+        val target = lines.getOrNull(index) ?: return
+        scroller.smoothScrollTo(0, (target.top - scroller.height / 3).coerceAtLeast(0))
     }
 }

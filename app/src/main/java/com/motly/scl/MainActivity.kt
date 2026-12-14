@@ -2,11 +2,17 @@ package com.motly.scl
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
@@ -18,9 +24,15 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import java.net.URLEncoder
+import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class MainActivity : Activity() {
 
@@ -35,7 +47,10 @@ class MainActivity : Activity() {
     private lateinit var barPlay: ImageView
     private val tabIcons = ArrayList<ImageView>()
     private val tabLabels = ArrayList<TextView>()
-    private val screens = arrayOfNulls<View>(3)
+    private val screens = arrayOfNulls<View>(4)
+    private var currentTab = 0
+    private val handler = Handler(Looper.getMainLooper())
+    private var sleepTask: Runnable? = null
 
     private class Entry(val v: View, val full: Boolean)
     private val stack = ArrayList<Entry>()
@@ -46,8 +61,7 @@ class MainActivity : Activity() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            val i = controller?.currentMediaItemIndex ?: -1
-            PlayerHub.queue.getOrNull(i)?.let { Store.addHistory(it) }
+            currentTrack()?.let { Store.addHistory(it) }
             refreshBar()
         }
     }
@@ -56,6 +70,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         Net.init(this)
         Store.init(this)
+        Auth.init(this)
 
         val root = FrameLayout(this)
         root.layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -84,6 +99,14 @@ class MainActivity : Activity() {
 
         connect()
         selectTab(0)
+
+        if (Auth.isSignedIn()) {
+            Thread {
+                Auth.restoreProfile()
+                Likes.load()
+                runOnUiThread { refreshBar() }
+            }.start()
+        }
     }
 
     private fun buildBar(): LinearLayout {
@@ -127,7 +150,8 @@ class MainActivity : Activity() {
         val defs = listOf(
             Triple(R.drawable.ic_home, "الرئيسية", 0),
             Triple(R.drawable.ic_search, "بحث", 1),
-            Triple(R.drawable.ic_library, "مكتبتي", 2)
+            Triple(R.drawable.ic_library, "مكتبتي", 2),
+            Triple(R.drawable.ic_feed, "الفييد", 3)
         )
         for (d in defs) {
             val tab = LinearLayout(this)
@@ -148,16 +172,18 @@ class MainActivity : Activity() {
     }
 
     fun selectTab(i: Int) {
+        currentTab = i
         var v = screens[i]
         if (v == null) {
             v = when (i) {
                 0 -> HomeScreen(this).view
                 1 -> SearchScreen(this).view
-                else -> LibraryScreen(this).view
+                2 -> LibraryScreen(this).view
+                else -> FeedScreen(this).view
             }
             screens[i] = v
         }
-        if (i != 0) (v as? Refreshable)?.refresh()
+        (v as? Refreshable)?.refresh()
         stack.clear()
         stack.add(Entry(v, false))
         showTop()
@@ -226,45 +252,85 @@ class MainActivity : Activity() {
         }
     }
 
-    fun toItem(t: Track): MediaItem {
-        val uri = try {
-            Net.streamUri(t) ?: ""
-        } catch (e: Exception) {
-            ""
-        }
+    fun currentTrack(): Track? {
+        val c = controller ?: return null
+        val idx = c.currentMediaItemIndex
+        if (idx < 0) return null
+        return PlayerHub.queue.getOrNull(idx)
+    }
+
+    fun buildItem(t: Track): MediaItem? {
+        val stream = Net.playableStream(t) ?: return null
         val md = MediaMetadata.Builder().setTitle(t.title).setArtist(t.artist)
         t.artwork?.let { md.setArtworkUri(Uri.parse(it)) }
-        return MediaItem.Builder()
+        val mime = when {
+            stream.second -> MimeTypes.APPLICATION_M3U8
+            stream.first.endsWith(".mp3") -> MimeTypes.AUDIO_MPEG
+            else -> null
+        }
+        val builder = MediaItem.Builder()
             .setMediaId(t.id.toString())
-            .setUri(uri)
-            .setMimeType(if (t.streamKind == "hls") MimeTypes.APPLICATION_M3U8 else MimeTypes.AUDIO_MPEG)
+            .setUri(stream.first)
             .setMediaMetadata(md.build())
-            .build()
+        if (mime != null) builder.setMimeType(mime)
+        return builder.build()
     }
 
     fun playQueue(tracks: List<Track>, startId: Long) {
-        val playable = tracks.filter { it.playable }
-        if (playable.isEmpty()) {
-            toast("مفيش مقاطع قابلة للتشغيل هنا")
-            return
-        }
         val c = controller
         if (c == null) {
             toast("المشغل لسه بيجهز، جرب تاني")
             return
         }
-        var idx = playable.indexOfFirst { it.id == startId }
-        if (idx < 0) idx = 0
-        PlayerHub.queue = playable
-        try {
-            c.setMediaItems(playable.map { toItem(it) }, idx, 0L)
-            c.prepare()
-            c.play()
-            Store.addHistory(playable[idx])
-        } catch (e: Exception) {
-            toast("مش قادر يشغل المقطع")
+        if (tracks.isEmpty()) {
+            toast("مفيش مقاطع هنا")
+            return
         }
-        refreshBar()
+        val list = tracks.take(120)
+        toast("بيجهز...")
+        Thread {
+            val pool = Executors.newFixedThreadPool(6)
+            val futures = list.map { t ->
+                pool.submit(Callable {
+                    try {
+                        buildItem(t)
+                    } catch (e: Exception) {
+                        null
+                    }
+                })
+            }
+            val items = ArrayList<MediaItem>()
+            val kept = ArrayList<Track>()
+            for ((i, f) in futures.withIndex()) {
+                val item = try {
+                    f.get()
+                } catch (e: Exception) {
+                    null
+                } ?: continue
+                items.add(item)
+                kept.add(list[i])
+            }
+            pool.shutdown()
+            var startIdx = kept.indexOfFirst { it.id == startId }
+            if (startIdx < 0) startIdx = 0
+            val finalStart = startIdx
+            runOnUiThread {
+                if (items.isEmpty()) {
+                    toast("مفيش مقاطع قابلة للتشغيل هنا")
+                    return@runOnUiThread
+                }
+                PlayerHub.queue = kept
+                try {
+                    c.setMediaItems(items, finalStart, 0L)
+                    c.prepare()
+                    c.play()
+                    Store.addHistory(kept[finalStart])
+                } catch (e: Exception) {
+                    toast("مش قادر يشغل المقطع")
+                }
+                refreshBar()
+            }
+        }.start()
     }
 
     fun loadAndPlay(id: Long, title: String) {
@@ -281,16 +347,311 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    fun loadAsync(body: ListBody, empty: String, work: () -> List<Row>) {
-        body.loading(true)
+    // ---------- track actions ----------
+
+    fun trackMenu(t: Track) {
+        val items = ArrayList<Pair<String, () -> Unit>>()
+        items.add("شغّل دلوقتي" to { playQueue(listOf(t), t.id) })
+        if ((controller?.mediaItemCount ?: 0) > 0) {
+            items.add("شغّل بعد الحالي" to { insertTrack(t, true) })
+            items.add("أضف لآخر الطابور" to { insertTrack(t, false) })
+        }
+        if (Auth.isSignedIn()) {
+            val liked = Likes.contains(t.id)
+            items.add((if (liked) "شيل الإعجاب" else "اعمل إعجاب") to { toggleLike(t) })
+        } else {
+            items.add("سجّل الدخول للإعجاب" to { signIn() })
+        }
+        if (t.userId > 0) items.add("افتح صفحة الفنان" to { openUser(t.userId, t.artist) })
+        items.add("مقاطع مشابهة" to {
+            push(TrackListScreen(this, "مقاطع مشابهة") { page ->
+                if (page == 0) Net.related(t.id) else emptyList()
+            }.view)
+        })
+        items.add("انسخ الرابط" to { copyLink(t) })
+        items.add("شارك" to { shareLink(t) })
+        showSheet(this, t.title, items)
+    }
+
+    private fun insertTrack(t: Track, next: Boolean) {
+        val c = controller ?: return
         Thread {
-            try {
-                val rows = work()
-                runOnUiThread { body.show(rows, empty) }
+            val item = try {
+                buildItem(t)
             } catch (e: Exception) {
-                runOnUiThread { body.show(emptyList(), "مشكلة في الاتصال، جرب تاني") }
+                null
+            }
+            runOnUiThread {
+                if (item == null) {
+                    toast("المقطع مش متاح")
+                    return@runOnUiThread
+                }
+                val count = c.mediaItemCount
+                if (count == 0) {
+                    PlayerHub.queue = listOf(t)
+                    c.setMediaItem(item)
+                    c.prepare()
+                    PlayerHub.fire()
+                    toast("اتحط في الطابور")
+                    return@runOnUiThread
+                }
+                val idx = if (next) (c.currentMediaItemIndex + 1).coerceIn(0, count) else count
+                val q = PlayerHub.queue.toMutableList()
+                while (q.size < count) q.add(t)
+                q.add(idx.coerceIn(0, q.size), t)
+                PlayerHub.queue = q
+                try {
+                    c.addMediaItem(idx, item)
+                    toast(if (next) "هيشغّل بعد الحالي" else "اتضاف لآخر الطابور")
+                } catch (e: Exception) {
+                    toast("مش قادر أضيف المقطع")
+                }
+                PlayerHub.fire()
             }
         }.start()
+    }
+
+    fun queueMenu(index: Int) {
+        val c = controller ?: return
+        val items = ArrayList<Pair<String, () -> Unit>>()
+        items.add("شغّل المقطع ده" to {
+            c.seekToDefaultPosition(index)
+            c.play()
+            back()
+        })
+        if (index > 0) items.add("طلّع فوق" to { moveItem(index, index - 1) })
+        if (index < c.mediaItemCount - 1) items.add("نزّل تحت" to { moveItem(index, index + 1) })
+        items.add("شيل من الطابور" to { removeItem(index) })
+        showSheet(this, PlayerHub.queue.getOrNull(index)?.title, items)
+    }
+
+    private fun moveItem(from: Int, to: Int) {
+        val c = controller ?: return
+        try {
+            c.moveMediaItem(from, to)
+        } catch (e: Exception) {
+            return
+        }
+        val q = PlayerHub.queue.toMutableList()
+        if (from in q.indices && to in q.indices) {
+            val t = q.removeAt(from)
+            q.add(to, t)
+            PlayerHub.queue = q
+        }
+        PlayerHub.fire()
+    }
+
+    private fun removeItem(index: Int) {
+        val c = controller ?: return
+        try {
+            c.removeMediaItem(index)
+        } catch (e: Exception) {
+            return
+        }
+        val q = PlayerHub.queue.toMutableList()
+        if (index in q.indices) {
+            q.removeAt(index)
+            PlayerHub.queue = q
+        }
+        PlayerHub.fire()
+        toast("اتشال من الطابور")
+    }
+
+    fun toggleLikeCurrent() {
+        val t = currentTrack()
+        if (t == null) {
+            toast("مفيش مقطع شغال")
+            return
+        }
+        toggleLike(t)
+    }
+
+    fun toggleLike(t: Track) {
+        if (!Auth.isSignedIn()) {
+            signIn()
+            return
+        }
+        val on = !Likes.contains(t.id)
+        Likes.mark(t.id, on)
+        PlayerHub.fire()
+        Thread {
+            val ok = try {
+                Net.like(t.id, on)
+                true
+            } catch (e: Exception) {
+                false
+            }
+            runOnUiThread {
+                if (!ok) {
+                    Likes.mark(t.id, !on)
+                    PlayerHub.fire()
+                    toast("مش قادر أغيّر الإعجاب، جرب تاني")
+                } else {
+                    toast(if (on) "اتضاف للإعجابات" else "اتشال من الإعجابات")
+                }
+            }
+        }.start()
+    }
+
+    private fun copyLink(t: Track) {
+        val url = t.permalink ?: ""
+        if (url.isEmpty()) {
+            toast("مفيش رابط للمقطع")
+            return
+        }
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("رابط", url))
+        toast("اتنسخ الرابط")
+    }
+
+    private fun shareLink(t: Track) {
+        val url = t.permalink ?: ""
+        if (url.isEmpty()) {
+            toast("مفيش رابط للمقطع")
+            return
+        }
+        val i = Intent(Intent.ACTION_SEND)
+        i.type = "text/plain"
+        i.putExtra(Intent.EXTRA_TEXT, "${t.title} - ${t.artist}\n$url")
+        try {
+            startActivity(Intent.createChooser(i, "شارك المقطع"))
+        } catch (e: Exception) {
+            toast("مش قادر أشارك")
+        }
+    }
+
+    fun openUser(id: Long, name: String) {
+        if (id <= 0) {
+            toast("مفيش صفحة للفنان ده")
+            return
+        }
+        push(ProfileScreen(this, id, name).view)
+    }
+
+    fun openLink(raw: String) {
+        val url = raw.trim()
+        if (!url.startsWith("http")) {
+            toast("الرابط مش مفهوم")
+            return
+        }
+        toast("بفتح الرابط...")
+        Thread {
+            try {
+                val j = Net.json("/resolve?url=" + URLEncoder.encode(url, "UTF-8"))
+                val kind = j.optString("kind", "")
+                runOnUiThread {
+                    when (kind) {
+                        "track" -> {
+                            val t = Parse.track(j)
+                            if (t == null) toast("مش قادر أفتح المقطع") else playQueue(listOf(t), t.id)
+                        }
+                        "playlist" -> {
+                            val p = Parse.playlist(j)
+                            if (p == null) toast("مش قادر أفتح القائمة")
+                            else push(PlaylistScreen(this, p.id, p.title).view)
+                        }
+                        "user" -> {
+                            val u = Parse.user(j)
+                            if (u == null) toast("مش قادر أفتح الفنان")
+                            else push(ProfileScreen(this, u.id, u.username).view)
+                        }
+                        else -> toast("الرابط مش مدعوم")
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread { toast("مش قادر أفتح الرابط") }
+            }
+        }.start()
+    }
+
+    fun speedDialog() {
+        val speeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
+        val names = listOf("0.5×", "0.75×", "1.0× عادي", "1.25×", "1.5×", "1.75×", "2.0×")
+        showChoice(this, "سرعة التشغيل", names) { i ->
+            val c = controller ?: return@showChoice
+            c.playbackParameters = PlaybackParameters(speeds[i], 1f)
+            PlayerHub.fire()
+        }
+    }
+
+    fun sleepDialog() {
+        val opts = listOf("15 دقيقة", "30 دقيقة", "45 دقيقة", "60 دقيقة", "إلغاء المؤقت")
+        showChoice(this, "مؤقت النوم", opts) { i ->
+            sleepTask?.let { handler.removeCallbacks(it) }
+            sleepTask = null
+            if (i == 4) {
+                toast("اتلغى المؤقت")
+                return@showChoice
+            }
+            val minutes = listOf(15, 30, 45, 60)[i]
+            val r = Runnable {
+                controller?.pause()
+                toast("وقف التشغيل بعد $minutes دقيقة")
+            }
+            sleepTask = r
+            handler.postDelayed(r, minutes * 60_000L)
+            toast("هيقف بعد $minutes دقيقة")
+        }
+    }
+
+    // ---------- account ----------
+
+    fun signIn() {
+        val busy = Busy(this, "بفتح صفحة ساوند كلاود...")
+        busy.show()
+        var cancelled = false
+        busy.dialog.setOnCancelListener { cancelled = true }
+        Thread {
+            try {
+                val start = Auth.startLogin()
+                var opened = false
+                val latch = CountDownLatch(1)
+                runOnUiThread {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(start.url)))
+                        opened = true
+                    } catch (e: Exception) {
+                        opened = false
+                    }
+                    busy.setText("كمّل الدخول في المتصفح واضغط Allow وبعدها ارجع للتطبيق")
+                    latch.countDown()
+                }
+                latch.await(5, TimeUnit.SECONDS)
+                if (!opened) throw java.io.IOException("مفيش متصفح على الجهاز")
+                val deadline = System.currentTimeMillis() + 180_000L
+                while (System.currentTimeMillis() < deadline) {
+                    Thread.sleep(1500)
+                    if (cancelled) return@Thread
+                    val sid = Auth.poll(start.id) ?: continue
+                    Auth.setSession(sid)
+                    Auth.restoreProfile()
+                    if (Auth.me == null) {
+                        Auth.setSession(null)
+                        throw java.io.IOException("مش قادر أجيب بيانات الحساب")
+                    }
+                    Likes.load()
+                    runOnUiThread {
+                        busy.dismiss()
+                        toast("أهلاً " + (Auth.me?.username ?: ""))
+                        onAuthChanged()
+                    }
+                    return@Thread
+                }
+                throw java.io.IOException("الدخول أخد وقت أطول من المسموح")
+            } catch (e: Exception) {
+                runOnUiThread {
+                    busy.dismiss()
+                    val m = e.message
+                    toast(if (m.isNullOrEmpty()) "فشل تسجيل الدخول" else m)
+                }
+            }
+        }.start()
+    }
+
+    fun onAuthChanged() {
+        for (i in screens.indices) screens[i] = null
+        selectTab(currentTab)
+        refreshBar()
     }
 
     private var lastBarArt: String? = null
@@ -301,8 +662,7 @@ class MainActivity : Activity() {
         barTitle.text = md?.title ?: "مفيش حاجة بتشتغل"
         barArtist.text = md?.artist ?: "دوس على أي مقطع تسمعه"
         barPlay.setImageResource(if (c?.isPlaying == true) R.drawable.ic_pause else R.drawable.ic_play)
-        val idx = c?.currentMediaItemIndex ?: -1
-        val t = PlayerHub.queue.getOrNull(idx)
+        val t = currentTrack()
         if (t?.artwork != lastBarArt) {
             lastBarArt = t?.artwork
             Art.load(t?.artwork, barArt)
@@ -320,6 +680,7 @@ class MainActivity : Activity() {
             it.release()
         }
         controller = null
+        sleepTask?.let { handler.removeCallbacks(it) }
         super.onDestroy()
     }
 }
