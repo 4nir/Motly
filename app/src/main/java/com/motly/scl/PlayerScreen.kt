@@ -24,6 +24,9 @@ class PlayerScreen(private val act: MainActivity) {
     private val repeatBtn = ImageView(act)
     private val likeBtn = ImageView(act)
     private val speedLabel = TextView(act)
+    private lateinit var abPill: TextView
+    private lateinit var emptyHint: TextView
+    private lateinit var pitchPill: TextView
     private var dragging = false
     private var lastArt: String? = null
     private val handler = Handler(Looper.getMainLooper())
@@ -52,6 +55,9 @@ class PlayerScreen(private val act: MainActivity) {
         nowLabel.textSize = 12f
         nowLabel.gravity = Gravity.CENTER
         top.addView(nowLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val settingsIcon = icon(act, R.drawable.ic_settings, Theme.TEXT, 21)
+        settingsIcon.setOnClickListener { act.push(SettingsScreen(act).view) }
+        top.addView(settingsIcon, LinearLayout.LayoutParams(act.dp(40), act.dp(40)))
         val queue = icon(act, R.drawable.ic_queue, Theme.TEXT, 22)
         queue.setOnClickListener { act.push(QueueScreen(act).view) }
         top.addView(queue, LinearLayout.LayoutParams(act.dp(40), act.dp(40)))
@@ -194,6 +200,27 @@ class PlayerScreen(private val act: MainActivity) {
         extra.addView(timer, tlp)
         view.addView(extra, ep)
 
+        val tools = LinearLayout(act)
+        tools.orientation = LinearLayout.HORIZONTAL
+        tools.gravity = Gravity.CENTER
+        val tp2 = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        tp2.topMargin = act.dp(10)
+        abPill = pill(act, "A-B", false)
+        abPill.setOnClickListener { act.abDialog() }
+        pitchPill = pill(act, "النغمة", false)
+        pitchPill.setOnClickListener { act.pitchDialog() }
+        val bmPill = pill(act, "الفواصل", false)
+        bmPill.setOnClickListener { act.push(BookmarksScreen(act).view) }
+        val p1 = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        p1.leftMargin = act.dp(4)
+        p1.rightMargin = act.dp(4)
+        tools.addView(abPill, p1)
+        tools.addView(pitchPill, p1)
+        tools.addView(bmPill, p1)
+        view.addView(tools, tp2)
+
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                 if (fromUser) posText.text = fmtTime(p.toLong())
@@ -209,6 +236,14 @@ class PlayerScreen(private val act: MainActivity) {
                 act.controller?.seekTo(p.toLong())
             }
         })
+
+        emptyHint = label(act, "مفيش مقطع شغال دلوقتي. اختار حاجة من الرئيسية أو البحث.", 13f, Theme.DIM)
+        emptyHint.gravity = Gravity.CENTER
+        emptyHint.maxLines = 3
+        val ehp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        ehp.topMargin = act.dp(10)
+        view.addView(emptyHint, ehp)
 
         view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {
@@ -250,6 +285,15 @@ class PlayerScreen(private val act: MainActivity) {
         val liked = t != null && Auth.isSignedIn() && Likes.contains(t.id)
         likeBtn.setImageResource(if (liked) R.drawable.ic_heart_on else R.drawable.ic_heart)
         likeBtn.setColorFilter(if (liked) Theme.ACCENT else Theme.DIM)
+        emptyHint.visibility = if (t == null) View.VISIBLE else View.GONE
+        val loopOn = AbLoop.active
+        abPill.text = if (loopOn) "A-B شغال" else "A-B"
+        abPill.setTextColor(if (loopOn) Theme.BG else Theme.TEXT)
+        abPill.background = rounded(if (loopOn) Theme.ACCENT else Theme.SURFACE2, 16, act)
+        val semis = Settings.pitch()
+        pitchPill.text = if (semis == 0) "النغمة" else "النغمة " + (if (semis > 0) "+$semis" else "$semis")
+        pitchPill.setTextColor(if (semis != 0) Theme.BG else Theme.TEXT)
+        pitchPill.background = rounded(if (semis != 0) Theme.ACCENT else Theme.SURFACE2, 16, act)
         val speed = c?.playbackParameters?.speed ?: 1f
         speedLabel.text = if (speed == 1f) "1.0×" else String.format("%.1f×", speed)
         speedLabel.setTextColor(if (speed != 1f) Theme.ACCENT else Theme.DIM)

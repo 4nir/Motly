@@ -88,7 +88,7 @@ fun pill(act: MainActivity, text: String, on: Boolean): TextView = TextView(act)
     background = rounded(if (on) Theme.ACCENT else Theme.SURFACE2, 16, act)
 }
 
-fun primaryButton(act: MainActivity, text: String, onClick: () -> Unit): TextView =
+fun primaryButton(act: android.content.Context, text: String, onClick: () -> Unit): TextView =
     TextView(act).apply {
         this.text = text
         setTextColor(Theme.BG)
@@ -324,7 +324,10 @@ class LibraryScreen(private val act: MainActivity) : Refreshable {
     init {
         view.orientation = LinearLayout.VERTICAL
         view.setBackgroundColor(Theme.BG)
-        view.addView(headerRow(act, "مكتبتي"))
+        val gear = icon(act, R.drawable.ic_settings, Theme.DIM, 22)
+        gear.setOnClickListener { act.push(SettingsScreen(act).view) }
+        gear.layoutParams = LinearLayout.LayoutParams(act.dp(36), act.dp(36))
+        view.addView(headerRow(act, "مكتبتي", gear))
         view.addView(body.view, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         refresh()
@@ -364,6 +367,9 @@ class LibraryScreen(private val act: MainActivity) : Refreshable {
                 act.push(HistoryScreen(act).view)
             })
         }
+        rows.add(Row("الإعدادات", "الجودة، المكافئ، الكاش، المظهر والمزيد", null, "", round = true) {
+            act.push(SettingsScreen(act).view)
+        })
         body.show(rows, "مفيش حاجة هنا")
     }
 }
@@ -765,9 +771,52 @@ class SettingsScreen(private val act: MainActivity) {
         }
         view.addView(hline(act))
 
-        view.addView(settingLine("نسخة التطبيق", "2.0.0"))
+        view.addView(settingsRow(act, "جودة الصوت", qualityName()) {
+            showChoice(act, "جودة الصوت", listOf("تلقائي", "عالي (٢٥٦)", "عادي (١٦٠)", "منخفض (٩٦)")) { i ->
+                Settings.setQuality(i)
+                act.toast("الجودة: " + listOf("تلقائي", "عالي", "عادي", "منخفض")[i])
+                act.recreate()
+            }
+        })
+        view.addView(settingsRow(act, "المظهر", Theme.palettes.getOrElse(Settings.theme()) { Theme.palettes[0] }.name) {
+            act.push(ThemeScreen(act).view)
+        })
+        view.addView(settingsRow(act, "مكافئ الصوت", if (Settings.eqEnabled()) "شغال" else "مقفول") {
+            act.push(EqScreen(act).view)
+        })
+        view.addView(settingsRow(act, "كاش الصوت", "${Settings.cacheMb()} ميجا") {
+            act.push(CacheScreen(act).view)
+        })
+        view.addView(settingsRow(act, "الوضع الخفيف", "") {
+            act.push(UltraLiteScreen(act).view)
+        })
+        view.addView(settingsRow(act, "فيد بين المقاطع", if (Settings.fadeSec() == 0) "مقفول" else "${Settings.fadeSec()} ثواني") {
+            act.fadeDialog()
+        })
+        view.addView(settingsRow(act, "جهاز الصوت", "من إشعار التشغيل أو النظام") {
+            act.toast("اختار جهاز الصوت من إشعار التشغيل أو من إعدادات البلوتوث")
+        })
+        view.addView(settingsRow(act, "تحديث التطبيق", "نسخة " + BuildConfig.VERSION_NAME) {
+            act.checkUpdate()
+        })
+        if (Auth.isSignedIn()) {
+            view.addView(settingsRow(act, "سجل ساوند كلاود", "اللي سمعته على ساوند كلاود") {
+                act.push(PlayHistoryScreen(act).view)
+            })
+        }
+        view.addView(settingLine("نسخة التطبيق", BuildConfig.VERSION_NAME))
         view.addView(settingLine("المصدر", "SoundCloud"))
         view.addView(settingLine("التشغيل في الخلفية", "شغال"))
+
+        if (!Auth.isSignedIn()) {
+            view.addView(settingsRow(act, "تسجيل الدخول بتوكن يدوي", "لو مش عايز تمر على المتصفح") {
+                act.tokenDialog()
+            })
+        } else if (Auth.tokenMode()) {
+            view.addView(settingsRow(act, "متصل بتوكن يدوي", "الدخول ده مش عن طريق المتصفح") {
+                act.toast("امسح الدخول من تحت لو عايز تغيّره")
+            })
+        }
 
         if (Auth.isSignedIn()) {
             val out = TextView(act)
@@ -804,6 +853,8 @@ class SettingsScreen(private val act: MainActivity) {
         about.text = "مشغل ساوند كلاود خفيف للأندرويد. بيشغّل من ساوند كلاود مباشرة، من غير إعلانات ولا تتبّع جوه التطبيق."
         view.addView(about)
     }
+
+    private fun qualityName(): String = listOf("تلقائي", "عالي (٢٥٦)", "عادي (١٦٠)", "منخفض (٩٦)").getOrElse(Settings.quality()) { "تلقائي" }
 
     private fun settingLine(k: String, v: String): LinearLayout {
         val row = LinearLayout(act)

@@ -210,7 +210,9 @@ object Net {
     }
 
     fun resolveStream(transcodingUrl: String): String {
-        val j = JSONObject(rawGet(transcodingUrl, "application/json"))
+        val headers = HashMap<String, String>()
+        Auth.token()?.let { headers["Authorization"] = "OAuth $it" }
+        val j = JSONObject(rawGet(transcodingUrl, "application/json", headers))
         val u = j.optString("url", "")
         if (u.isEmpty()) throw IOException("stream unavailable")
         return u
@@ -222,6 +224,44 @@ object Net {
         val sid = Auth.session() ?: throw HttpError(401, "مش مسجل دخول")
         return mapOf("x-session-id" to sid, "Accept" to "application/json")
     }
+
+    private fun apiAuthed(path: String): String {
+        val tok = Auth.token() ?: throw HttpError(401, "مفيش توكن")
+        val url = if (path.startsWith("http")) path else API + path
+        val conn = open(withCid(url, clientId()), "GET", mapOf(
+            "Authorization" to "OAuth $tok",
+            "Accept" to "application/json",
+            "Origin" to WEB,
+            "Referer" to "$WEB/"))
+        try {
+            return body(conn)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun apiAuthedMutate(method: String, path: String): Boolean {
+        val tok = Auth.token() ?: return false
+        val conn = open(withCid(API + path, clientId()), method, mapOf("Authorization" to "OAuth $tok"))
+        try {
+            conn.instanceFollowRedirects = false
+            val code = conn.responseCode
+            try {
+                conn.inputStream?.close()
+            } catch (ignored: Exception) {
+            }
+            if (code == 401) throw HttpError(401, "HTTP 401")
+            return code in 200..299
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun authedTracks(path: String): List<Track> =
+        Parse.tracks(JSONObject(apiAuthed(path)).optJSONArray("collection"))
+
+    private fun authedPlaylists(path: String): List<Playlist> =
+        Parse.playlists(JSONObject(apiAuthed(path)).optJSONArray("collection"))
 
     fun gwGet(path: String): String = rawGet(GW + path, "application/json", gwHeaders())
 
@@ -250,39 +290,65 @@ object Net {
 
     fun gwPlaylists(path: String): List<Playlist> = Parse.playlists(collection(gwJson(path)))
 
-    fun me(): User = Parse.user(gwJson("/me")) ?: throw IOException("بروفايل غير صالح")
+    fun me(): User {
+        val j = if (Auth.tokenMode()) JSONObject(apiAuthed("/me")) else gwJson("/me")
+        return Parse.user(j) ?: throw IOException("بروفايل غير صالح")
+    }
 
-    fun likedTracks(page: Int): List<Track> = gwTracks("/me/likes/tracks?limit=50&page=$page")
+    fun likedTracks(page: Int): List<Track> = if (Auth.tokenMode())
+        authedTracks("/me/likes/tracks?limit=50&offset=${page * 50}&linked_partitioning=1")
+    else gwTracks("/me/likes/tracks?limit=50&page=$page")
 
-    fun likedPlaylists(page: Int): List<Playlist> = gwPlaylists("/me/likes/playlists?limit=50&page=$page")
+    fun likedPlaylists(page: Int): List<Playlist> = if (Auth.tokenMode())
+        authedPlaylists("/me/likes/playlists?limit=50&offset=${page * 50}&linked_partitioning=1")
+    else gwPlaylists("/me/likes/playlists?limit=50&page=$page")
 
-    fun myPlaylists(page: Int): List<Playlist> = gwPlaylists("/me/playlists?limit=50&page=$page")
+    fun myPlaylists(page: Int): List<Playlist> = if (Auth.tokenMode())
+        authedPlaylists("/me/playlists?limit=50&offset=${page * 50}&linked_partitioning=1")
+    else gwPlaylists("/me/playlists?limit=50&page=$page")
 
-    fun feedTracks(page: Int): List<Track> = gwTracks("/me/feed/tracks?limit=30&page=$page")
+    fun feedTracks(page: Int): List<Track> = if (Auth.tokenMode())
+        authedTracks("/me/feed/tracks?limit=30&offset=${page * 30}&linked_partitioning=1")
+    else gwTracks("/me/feed/tracks?limit=30&page=$page")
 
-    fun playHistory(): List<Track> = gwTracks("/discover/play-history?limit=50")
+    fun playHistory(): List<Track> = if (Auth.tokenMode())
+        authedTracks("/me/play-history/tracks?limit=50&linked_partitioning=1")
+    else gwTracks("/discover/play-history?limit=50")
 
     fun like(trackId: Long, on: Boolean) {
-        gwMutate(if (on) "POST" else "DELETE", "/likes/tracks/soundcloud%3Atracks%3A$trackId")
+        if (Auth.tokenMode()) {
+            apiAuthedMutate(if (on) "POST" else "DELETE", "/likes/tracks/$trackId")
+        } else {
+            gwMutate(if (on) "POST" else "DELETE", "/likes/tracks/soundcloud%3Atracks%3A$trackId")
+        }
     }
 
     fun follow(userId: Long, on: Boolean) {
-        gwMutate(if (on) "PUT" else "DELETE", "/me/followings/soundcloud%3Ausers%3A$userId")
+        if (Auth.tokenMode()) {
+            apiAuthedMutate(if (on) "PUT" else "DELETE", "/me/followings/$userId")
+        } else {
+            gwMutate(if (on) "PUT" else "DELETE", "/me/followings/soundcloud%3Ausers%3A$userId")
+        }
     }
 
     fun isFollowing(userId: Long): Boolean {
         val myId = Auth.me?.id ?: return false
         return try {
-            gwGet("/users/soundcloud%3Ausers%3A$myId/followings/soundcloud%3Ausers%3A$userId").trim() == "true"
+            if (Auth.tokenMode()) {
+                apiAuthed("/users/$myId/followings/$userId").trim() == "true"
+            } else {
+                gwGet("/users/soundcloud%3Ausers%3A$myId/followings/soundcloud%3Ausers%3A$userId").trim() == "true"
+            }
         } catch (e: Exception) {
             false
         }
     }
 
     /** Resolves a full-length stream URL through the gateway (302 to SoundCloud's CDN). */
-    fun resolveGatewayStream(trackId: Long): String? {
+    fun resolveGatewayStream(trackId: Long, hq: Boolean = true): String? {
         val sid = Auth.session() ?: return null
-        val conn = open(GW + "/tracks/soundcloud%3Atracks%3A$trackId/stream?quality=hq", "GET", mapOf("x-session-id" to sid))
+        val suffix = if (hq) "?quality=hq" else ""
+        val conn = open(GW + "/tracks/soundcloud%3Atracks%3A$trackId/stream" + suffix, "GET", mapOf("x-session-id" to sid))
         try {
             conn.instanceFollowRedirects = false
             val code = conn.responseCode
@@ -301,18 +367,96 @@ object Net {
         }
     }
 
+    private fun qualityTarget(): Int = when (Settings.quality()) {
+        1 -> 256
+        2 -> 160
+        3 -> 96
+        else -> 0
+    }
+
+    /** Picks a transcoding whose bitrate is closest to the requested quality. */
+    fun pickTranscoding(j: JSONObject, target: Int): Pair<String, String>? {
+        val media = j.optJSONObject("media") ?: return null
+        val arr = media.optJSONArray("transcodings") ?: return null
+        var bestScore = Int.MIN_VALUE
+        var bestUrl: String? = null
+        var bestKind = "hls"
+        val want = if (target > 0) target else 160
+        for (i in 0 until arr.length()) {
+            val tr = arr.optJSONObject(i) ?: continue
+            val url = tr.optString("url", "")
+            if (url.isEmpty()) continue
+            val preset = tr.optString("preset", "")
+            if (preset.contains("preview")) continue
+            val proto = tr.optJSONObject("format")?.optString("protocol", "") ?: ""
+            val kbps = Regex("(\\d{2,3})").find(preset)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            var score = -Math.abs(kbps - want)
+            if (kbps == 0) score -= 40
+            if (proto == "hls") score += 2
+            if (score > bestScore) {
+                bestScore = score
+                bestUrl = url
+                bestKind = if (proto == "hls") "hls" else "progressive"
+            }
+        }
+        val u = bestUrl ?: return null
+        return u to bestKind
+    }
+
     /**
      * Best playable stream for a track: the signed-in gateway stream first (full length, HQ when the
      * account allows it), then the public transcoding path for anonymous playback or 30s previews.
      */
     fun playableStream(t: Track): Pair<String, Boolean>? {
+        if (Auth.tokenMode()) {
+            val url = streamUri(t) ?: return null
+            val direct = try {
+                resolveStream(url)
+            } catch (e: Exception) {
+                null
+            }
+            if (direct != null) return direct to (t.streamKind == "hls" || direct.contains(".m3u8"))
+            val fresh = try {
+                Parse.track(JSONObject(apiAuthed("/tracks/${t.id}?access=playable,preview,blocked")))
+            } catch (e: Exception) {
+                null
+            } ?: return null
+            val u2 = streamUri(fresh) ?: return null
+            val r2 = try {
+                resolveStream(u2)
+            } catch (e: Exception) {
+                null
+            } ?: return null
+            return r2 to (fresh.streamKind == "hls" || r2.contains(".m3u8"))
+        }
+        val target = qualityTarget()
         if (Auth.isSignedIn()) {
             val direct = try {
-                resolveGatewayStream(t.id)
+                resolveGatewayStream(t.id, Settings.quality() != 3)
             } catch (e: Exception) {
                 null
             }
             if (!direct.isNullOrEmpty()) return direct to direct.contains(".m3u8")
+        }
+        if (target > 0) {
+            val picked = try {
+                pickTranscoding(json("/tracks/${t.id}?access=playable,preview,blocked"), target)
+            } catch (e: Exception) {
+                null
+            }
+            if (picked != null) {
+                val auth = t.trackAuth
+                val sb = StringBuilder(withCid(picked.first, clientId()))
+                if (auth != null) sb.append("&track_authorization=").append(auth)
+                val resolved = try {
+                    resolveStream(sb.toString())
+                } catch (e: Exception) {
+                    null
+                }
+                if (resolved != null) {
+                    return resolved to (picked.second == "hls" || resolved.contains(".m3u8"))
+                }
+            }
         }
         val url = streamUri(t) ?: return null
         val resolved = try {
@@ -321,6 +465,22 @@ object Net {
             null
         } ?: return null
         return resolved to (t.streamKind == "hls" || resolved.contains(".m3u8"))
+    }
+}
+
+fun latestRelease(): String? {
+    return try {
+        val conn = java.net.URL("https://api.github.com/repos/4nir/Motly/releases/latest").openConnection() as HttpURLConnection
+        conn.connectTimeout = 10000
+        conn.readTimeout = 12000
+        conn.setRequestProperty("User-Agent", "Motly-Android")
+        conn.setRequestProperty("Accept", "application/vnd.github+json")
+        val code = conn.responseCode
+        val text = if (code in 200..299) conn.inputStream.bufferedReader().use { it.readText() } else null
+        conn.disconnect()
+        if (text == null) null else JSONObject(text).optString("tag_name", "")
+    } catch (e: Exception) {
+        null
     }
 }
 

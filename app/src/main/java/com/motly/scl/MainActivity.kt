@@ -41,6 +41,8 @@ class MainActivity : Activity() {
 
     private lateinit var content: FrameLayout
     private lateinit var chrome: LinearLayout
+    private lateinit var bar: LinearLayout
+    private lateinit var nav: LinearLayout
     private lateinit var barArt: ImageView
     private lateinit var barTitle: TextView
     private lateinit var barArtist: TextView
@@ -70,6 +72,9 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         Net.init(this)
         Store.init(this)
+        Settings.init(this)
+        Bookmarks.init(this)
+        Theme.apply(Settings.theme())
         Auth.init(this)
 
         val root = FrameLayout(this)
@@ -82,9 +87,11 @@ class MainActivity : Activity() {
         content = FrameLayout(this)
         chrome.addView(content, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-        chrome.addView(buildBar(), LinearLayout.LayoutParams(
+        bar = buildBar()
+        chrome.addView(bar, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(60)))
-        chrome.addView(buildNav(), LinearLayout.LayoutParams(
+        nav = buildNav()
+        chrome.addView(nav, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(58)))
 
         root.addView(chrome, FrameLayout.LayoutParams(
@@ -99,6 +106,7 @@ class MainActivity : Activity() {
 
         connect()
         selectTab(0)
+        handler.post(loopTicker)
 
         if (Auth.isSignedIn()) {
             Thread {
@@ -204,7 +212,12 @@ class MainActivity : Activity() {
         content.removeAllViews()
         content.addView(e.v, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        chrome.visibility = if (e.full) View.GONE else View.VISIBLE
+        // Full-screen routes hide only the player bar and the tab bar. Hiding the container
+        // that holds the pushed screen itself would leave the screen blank.
+        chrome.visibility = View.VISIBLE
+        content.visibility = View.VISIBLE
+        bar.visibility = if (e.full) View.GONE else View.VISIBLE
+        nav.visibility = if (e.full) View.GONE else View.VISIBLE
     }
 
     fun push(v: View, full: Boolean = false) {
@@ -569,7 +582,8 @@ class MainActivity : Activity() {
         val names = listOf("0.5×", "0.75×", "1.0× عادي", "1.25×", "1.5×", "1.75×", "2.0×")
         showChoice(this, "سرعة التشغيل", names) { i ->
             val c = controller ?: return@showChoice
-            c.playbackParameters = PlaybackParameters(speeds[i], 1f)
+            c.playbackParameters = PlaybackParameters(speeds[i], c.playbackParameters.pitch)
+            applyParams()
             PlayerHub.fire()
         }
     }
@@ -578,6 +592,7 @@ class MainActivity : Activity() {
         val opts = listOf("15 دقيقة", "30 دقيقة", "45 دقيقة", "60 دقيقة", "إلغاء المؤقت")
         showChoice(this, "مؤقت النوم", opts) { i ->
             sleepTask?.let { handler.removeCallbacks(it) }
+        handler.removeCallbacks(loopTicker)
             sleepTask = null
             if (i == 4) {
                 toast("اتلغى المؤقت")
@@ -648,10 +663,137 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    fun tokenDialog() {
+        showInput(
+            this,
+            "تسجيل الدخول بتوكن ساوند كلاود",
+            "الصق oauth_token من ساوند كلاود",
+            { token -> tokenLogin(token) }
+        )
+    }
+
+    private fun tokenLogin(raw: String) {
+        var value = raw.trim()
+        if (value.startsWith("OAuth ")) value = value.removePrefix("OAuth ").trim()
+        if (value.contains("oauth_token=")) {
+            val m = Regex("oauth_token=([^&;\\s]+)").find(value)
+            if (m != null) value = m.groupValues[1]
+        }
+        val busy = Busy(this, "بتأكد التوكن...")
+        busy.show()
+        Thread {
+            Auth.setToken(value)
+            Auth.restoreProfile()
+            val me = Auth.me
+            if (me == null) {
+                Auth.setToken(null)
+                runOnUiThread {
+                    busy.dismiss()
+                    toast("التوكن مش صالح")
+                }
+                return@Thread
+            }
+            Likes.load()
+            runOnUiThread {
+                busy.dismiss()
+                toast("أهلاً " + me.username)
+                onAuthChanged()
+            }
+        }.start()
+    }
+
     fun onAuthChanged() {
         for (i in screens.indices) screens[i] = null
         selectTab(currentTab)
         refreshBar()
+    }
+
+    private val loopTicker = object : Runnable {
+        override fun run() {
+            val c = controller
+            if (c != null && AbLoop.active && c.isPlaying) {
+                if (c.currentPosition >= AbLoop.b) c.seekTo(AbLoop.a)
+            }
+            handler.postDelayed(this, 300)
+        }
+    }
+
+    fun applyParams() {
+        val c = controller ?: return
+        val speed = c.playbackParameters.speed
+        val pitch = Math.pow(2.0, Settings.pitch() / 12.0).toFloat()
+        c.playbackParameters = PlaybackParameters(speed, pitch)
+    }
+
+    fun pitchDialog() {
+        val opts = ArrayList<String>()
+        for (semi in -12..12) {
+            opts.add(if (semi == 0) "0 (عادي)" else if (semi > 0) "+$semi" else "$semi")
+        }
+        showChoice(this, "النغمة (نصف تون)", opts) { i ->
+            Settings.setPitch(i - 12)
+            applyParams()
+            toast("النغمة: " + (i - 12))
+        }
+    }
+
+    fun fadeDialog() {
+        val opts = listOf("مقفول", "٣ ثواني", "٥ ثواني", "٨ ثواني", "١٢ ثانية")
+        val values = listOf(0, 3, 5, 8, 12)
+        showChoice(this, "فيد بين المقاطع", opts) { i ->
+            Settings.setFadeSec(values[i])
+            toast(if (values[i] == 0) "الفيد مقفول" else "الفيد ${values[i]} ثواني")
+        }
+    }
+
+    fun abDialog() {
+        val c = controller
+        val items = ArrayList<Pair<String, () -> Unit>>()
+        items.add("حدد A من الوضع الحالي" to {
+            AbLoop.markA(c?.currentPosition ?: 0L)
+            toast("A عند " + fmtTime(AbLoop.a))
+        })
+        items.add("حدد B من الوضع الحالي" to {
+            AbLoop.markB(c?.currentPosition ?: 0L)
+            if (AbLoop.active) toast("B عند " + fmtTime(AbLoop.b)) else toast("B لازم يكون بعد A")
+        })
+        if (AbLoop.active) {
+            items.add("شغّل من A" to {
+                c?.seekTo(AbLoop.a)
+                c?.play()
+            })
+            items.add("امسح التحديد" to {
+                AbLoop.clear()
+                toast("اتمسح")
+            })
+        }
+        items.add("الفواصل المحفوظة" to { push(BookmarksScreen(this).view) })
+        showSheet(this, if (AbLoop.active) "A-B: ${fmtTime(AbLoop.a)} - ${fmtTime(AbLoop.b)}" else "A-B مفيش تحديد", items)
+    }
+
+    fun checkUpdate() {
+        toast("بدور على تحديث...")
+        Thread {
+            val tag = latestRelease()
+            runOnUiThread {
+                if (tag.isNullOrEmpty()) {
+                    toast("مش قادر أتحقق من التحديث")
+                    return@runOnUiThread
+                }
+                val current = "v" + BuildConfig.VERSION_NAME
+                if (tag == current) {
+                    toast("إنت على آخر نسخة ($tag)")
+                } else {
+                    showSheet(this, "آخر نسخة: $tag وإنت على $current", listOf("افتح صفحة الإصدار" to {
+                        try {
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/4nir/Motly/releases/latest")))
+                        } catch (e: Exception) {
+                            toast("مفيش متصفح")
+                        }
+                    }))
+                }
+            }
+        }.start()
     }
 
     private var lastBarArt: String? = null
@@ -681,6 +823,7 @@ class MainActivity : Activity() {
         }
         controller = null
         sleepTask?.let { handler.removeCallbacks(it) }
+        handler.removeCallbacks(loopTicker)
         super.onDestroy()
     }
 }

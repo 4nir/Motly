@@ -1,28 +1,29 @@
 # Motly
 
-Arabic RTL SoundCloud client for Android, written in Kotlin with plain Android views and Media3.
-
-Version 2.0.0 brings the app to parity with the desktop MotlySCL client: signed-in accounts, likes, the following feed, playlists, artist pages and a full player.
+Arabic RTL SoundCloud client for Android. Kotlin, plain Android views, Media3.
 
 ## What it does
 
-- **Discover and search:** SoundCloud trending charts with genre chips, plus search across tracks, playlists and artists. Pasting a SoundCloud link into the search box opens that track, playlist or artist.
-- **Sign-in:** one-tap browser sign-in through the open-source Motly auth gateway (motlysuana.org). The SoundCloud login and permission page is SoundCloud's own; the app never sees the password. The resulting session is stored encrypted with an Android Keystore key and deleted on sign-out.
-- **Your account:** liked tracks, your playlists, your uploads, the following feed (uploads and reposts), follow/unfollow artists, listening history.
-- **Player:** background playback with lock-screen and notification controls, queue with play next, add to queue, reorder and remove, shuffle, repeat, seek, playback speed 0.5x-2.0x, sleep timer, synced lyrics from LRCLib, like from the player, related tracks.
-- **Playback quality:** signed-in streams are resolved through the gateway at HQ (256 kbps when the account allows it); anonymous playback uses SoundCloud's public transcodings, and locked tracks fall back to the 30-second preview with a badge.
-- **No ads, no tracking, no WebView.** Arabic RTL UI, platform icons, no emoji.
+- **Player:** artwork, seek, queue with play next / add / reorder / remove, shuffle, repeat, speed 0.5x-2.0x, pitch, sleep timer, synced lyrics (LRCLib), like, share, A-B loop with saved section bookmarks, crossfade between tracks.
+- **Settings:** streaming quality (auto / 256 / 160 / 96), equalizer with presets, crossfade length, level normalization, audio cache size and clear, 6 themes, Ultra-Lite switches, update check, account and sign-out.
+- **Account:** browser sign-in through the open-source Motly gateway (session encrypted with an Android Keystore key) or a manual SoundCloud token; liked tracks, playlists, uploads, following feed, artist pages with follow/unfollow, related tracks, SoundCloud play history.
+- **Search:** tracks, playlists and artists, plus pasting a SoundCloud link opens that track, playlist or artist.
+- **Discover:** charts with genre chips.
+- No ads, no tracking, no WebView, Arabic UI with platform icons and no emoji.
 
 ## Build
 
 Requires JDK 17 and Android SDK Platform 34.
 
 ```sh
-gradle assembleRelease
+./gradlew assembleDebug      # debug build for the emulator check
+./gradlew assembleRelease    # signed release, needs the signing env vars
 ```
 
-Signing uses the `MOTLY_STORE_FILE`, `MOTLY_STORE_PASS`, `MOTLY_KEY_ALIAS` and `MOTLY_KEY_PASS` environment variables. Do not commit keystores or passwords; use repository secrets for CI signing.
+Signing reads `MOTLY_STORE_FILE`, `MOTLY_STORE_PASS`, `MOTLY_KEY_ALIAS`, `MOTLY_KEY_PASS` from the environment. No keystore or password is committed.
 
-## Licence
+## Verification
 
-Personal build. SoundCloud is a trademark of SoundCloud Global Limited & Co. KG; this app is not affiliated with or endorsed by SoundCloud.
+CI (`.github/workflows/build-and-verify.yml`) runs the Robolectric layout tests, then boots an Android emulator, installs the APK, walks home / search / library / settings / playing / expanded player, captures a screenshot of each and fails the job if any screenshot is blank.
+
+SoundCloud is a trademark of SoundCloud Global Limited & Co. KG. This app is not affiliated with or endorsed by SoundCloud.

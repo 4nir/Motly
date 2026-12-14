@@ -25,6 +25,9 @@ object Auth {
     private var sid: String? = null
 
     @Volatile
+    private var tok: String? = null
+
+    @Volatile
     var me: User? = null
         private set
 
@@ -36,17 +39,41 @@ object Auth {
         } catch (e: Exception) {
             null
         }
+        tok = try {
+            p.getString("tok", null)?.let { decrypt(it) }
+        } catch (e: Exception) {
+            null
+        }
         if (sid == null) {
             me = null
         }
     }
 
-    fun isSignedIn(): Boolean = sid != null
+    fun isSignedIn(): Boolean = sid != null || tok != null
 
     fun session(): String? = sid
 
+    fun token(): String? = tok
+
+    fun setToken(value: String?) {
+        tok = value
+        val p = prefs ?: return
+        if (value == null) {
+            p.edit().remove("tok").apply()
+        } else {
+            try {
+                p.edit().putString("tok", encrypt(value)).apply()
+            } catch (e: Exception) {
+                p.edit().remove("tok").apply()
+                tok = null
+            }
+        }
+    }
+
+    fun tokenMode(): Boolean = tok != null
+
     fun restoreProfile() {
-        if (sid == null) {
+        if (sid == null && tok == null) {
             me = null
             return
         }
@@ -78,8 +105,9 @@ object Auth {
     fun signOut() {
         val old = sid
         sid = null
+        tok = null
         me = null
-        prefs?.edit()?.remove("sid")?.apply()
+        prefs?.edit()?.remove("sid")?.remove("tok")?.apply()
         if (old != null) {
             Thread {
                 try {

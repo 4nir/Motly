@@ -21,14 +21,16 @@ object Art {
         iv.tag = url
         iv.setImageDrawable(null)
         if (url.isNullOrEmpty()) return
-        val hit = cache.get(url)
+        if (Settings.noArtwork()) return
+        val src = if (Settings.lightArtwork()) url.replace("-t500x500", "-t200x200") else url
+        val hit = cache.get(src)
         if (hit != null) {
             iv.setImageBitmap(hit)
             return
         }
         pool.execute {
             val bmp = try {
-                val c = URL(url).openConnection() as HttpURLConnection
+                val c = URL(src).openConnection() as HttpURLConnection
                 c.connectTimeout = 12000
                 c.readTimeout = 15000
                 c.setRequestProperty("User-Agent", Net.UA)
@@ -41,7 +43,7 @@ object Art {
                 null
             }
             if (bmp != null) {
-                cache.put(url, bmp)
+                cache.put(src, bmp)
                 main.post { if (iv.tag == url) iv.setImageBitmap(bmp) }
             }
         }
