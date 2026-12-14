@@ -55,7 +55,6 @@ class RowAdapter(private val ctx: Context, private var rows: List<Row> = emptyLi
         val art = ImageView(ctx).apply {
             layoutParams = LinearLayout.LayoutParams(ctx.dp(52), ctx.dp(52))
             scaleType = ImageView.ScaleType.CENTER_CROP
-            setBackgroundColor(Theme.SURFACE2)
         }
         root.addView(art)
         val col = LinearLayout(ctx).apply {
@@ -79,8 +78,13 @@ class RowAdapter(private val ctx: Context, private var rows: List<Row> = emptyLi
         holder.sub.text = r.subtitle
         holder.badge.text = r.badge
         holder.title.setTextColor(if (r.highlight) Theme.ACCENT else Theme.TEXT)
-        holder.art.clipToOutline = false
-        Art.load(r.art, holder.art)
+        if (r.art == null) {
+            holder.art.visibility = View.GONE
+        } else {
+            holder.art.visibility = View.VISIBLE
+            holder.art.setBackgroundColor(Theme.SURFACE2)
+            Art.load(r.art, holder.art)
+        }
         holder.root.setOnClickListener { r.onClick() }
         holder.root.setOnLongClickListener {
             val a = r.onLongClick

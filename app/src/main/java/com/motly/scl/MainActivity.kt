@@ -88,6 +88,7 @@ class MainActivity : Activity() {
         chrome.addView(content, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         bar = buildBar()
+        bar.contentDescription = "miniplayer"
         chrome.addView(bar, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(60)))
         nav = buildNav()
